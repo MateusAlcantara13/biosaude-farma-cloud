@@ -1,0 +1,57 @@
+name: CI/CD BioSaude Farma
+
+# Roda a cada push nas branches de ambiente:
+#   dev  -> servidor de desenvolvimento (biosaude-dev)
+#   prod -> servidor de produção (biosaude-prod)
+on:
+  push:
+    branches: [dev, prod]
+  workflow_dispatch:
+
+env:
+  # IPs elásticos (endereços fixos) de cada servidor
+  IP_DEV: "100.60.33.138"
+  IP_PROD: "52.200.227.65"
+
+jobs:
+  ci:
+    name: CI - verificar o site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validar o HTML
+        run: npx --yes htmlhint@1.1.4 site/index.html
+
+      - name: Conferir que a página tem o rótulo da instância
+        run: grep -q 'const INSTANCE_LABEL = "web-srv-01";' site/index.html
+
+      - name: Conferir os scripts de deploy
+        run: bash -n deploy/bootstrap.sh && bash -n deploy/publicar.sh
+
+  cd:
+    name: CD - confirmar publicação no servidor do ambiente
+    needs: ci
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_name }}
+    steps:
+      - name: Escolher o servidor
+        run: |
+          if [ "${{ github.ref_name }}" = "prod" ]; then echo "IP=$IP_PROD" >> $GITHUB_ENV; else echo "IP=$IP_DEV" >> $GITHUB_ENV; fi
+
+      - name: Esperar o servidor publicar esta versão (até 5 min)
+        run: |
+          for i in $(seq 1 30); do
+            V=$(curl -s -m 5 http://$IP/version.txt || true)
+            echo "tentativa $i: servidor está na versão ${V:0:7} (esperado ${GITHUB_SHA:0:7})"
+            if [ "$V" = "$GITHUB_SHA" ]; then echo "Publicado em http://$IP"; exit 0; fi
+            sleep 10
+          done
+          echo "O servidor não publicou a versão a tempo"; exit 1
+
+      - name: Teste de fumaça (a página responde?)
+        run: |
+          curl -sf -m 10 http://$IP/ | grep -q "BioSaúde"
+          echo "Ambiente no servidor: $(curl -s -m 5 http://$IP/ambiente.txt)"
+          echo "Rótulo mostrado na página:"
+          curl -s -m 10 http://$IP/ | grep -o 'INSTANCE_LABEL = "[^"]*"'
